@@ -343,6 +343,20 @@ end
         @test integrator.sol.t == first_run
     end
 
+    @testset "save_end uses the restarted endpoint" begin
+        for (t0, old_tf, new_tf) in ((0.0, 1.0, 2.0), (1.0, 0.0, -1.0))
+            integrator = DiffEqBase.init(
+                make_prob((t0, old_tf)), ltg(); dt = 0.5, save_end = false
+            )
+            DiffEqBase.solve!(integrator)
+            DiffEqBase.reinit!(integrator; tf = new_tf, tstops = [old_tf], saveat = [old_tf, new_tf])
+            sol = DiffEqBase.solve!(integrator)
+            @test sol.retcode == ReturnCode.Success
+            @test sol.t == [t0, old_tf]
+            @test integrator.t == new_tf
+        end
+    end
+
     @testset "reinit_callbacks = false works without a saving callback" begin
         # Regression: this used to index an empty `discrete_callbacks` tuple.
         integrator = DiffEqBase.init(prob, ltg(); dt = 0.1)

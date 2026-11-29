@@ -538,8 +538,8 @@ end
     end
 
     @testset "callable stops are reevaluated for the new tspan" begin
-        prob = OperatorSplittingProblem(split, [0.0], (0.0, 1.0))
-        stops(p, tspan) = (tspan[1] + 0.375 * (tspan[2] - tspan[1]),)
+        prob = OperatorSplittingProblem(split, [0.0], (0.0, 1.0), (0.375, 0.0))
+        stops(p, tspan) = (tspan[1] + p[1] * (tspan[2] - tspan[1]),)
         integrator = DiffEqBase.init(prob, ltg(); dt = 0.25, tstops = stops)
         @test SciMLBase.first_tstop(integrator) == 0.375
         DiffEqBase.solve!(integrator)
@@ -549,21 +549,30 @@ end
     end
 
     @testset "replacement schedules reach nested splitting nodes" begin
-        outer = GenericSplitFunction((idle, split), ([1], [1]))
+        event = 0.3125
+        switched = ODEFunction((du, u, p, t) -> (du[1] = t >= event ? 1.0 : 0.0; nothing))
+        inner = GenericSplitFunction((switched, idle), ([1], [1]))
+        outer = GenericSplitFunction((idle, inner), ([1], [1]))
         prob = OperatorSplittingProblem(outer, [0.0], (0.0, 1.0))
         alg = LieTrotterGodunov((Euler(), ltg()))
         integrator = DiffEqBase.init(
-            prob, alg; dt = 0.25, tstops = (0.375,), d_discontinuities = (0.625,)
+            prob, alg; dt = 0.25, tstops = (0.375,), d_discontinuities = (0.625,),
+            advance_to_tstop = true
         )
         sub = integrator.child_subintegrators[2]
         DiffEqBase.solve!(integrator)
         DiffEqBase.reinit!(
-            integrator; tstops = (0.5,), d_discontinuities = (0.3125,), saveat = (0.75,)
+            integrator; tstops = (0.5,), d_discontinuities = (event,), saveat = (0.75,)
         )
-        @test SciMLBase.first_tstop(integrator) == SciMLBase.first_tstop(sub) == 0.3125
+        leaf = sub.child_subintegrators[1]
+        @test SciMLBase.first_tstop(integrator) == SciMLBase.first_tstop(sub) == event
+        @test SciMLBase.first_tstop(leaf) == event
+        DiffEqBase.step!(integrator)
+        @test integrator.t == event
+        @test SciMLBase.first_tstop(integrator) == SciMLBase.first_tstop(sub) == 0.5
         sol = DiffEqBase.solve!(integrator)
         @test sol.retcode == ReturnCode.Success
         @test sol.t == [0.0, 0.75, 1.0]
-        @test only.(sol.u) ≈ sol.t
+        @test only.(sol.u) ≈ max.(sol.t .- event, 0.0)
     end
 end

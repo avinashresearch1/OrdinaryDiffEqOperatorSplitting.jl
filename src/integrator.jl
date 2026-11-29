@@ -185,6 +185,7 @@ mutable struct OperatorSplittingIntegrator{
     p::pType
     t::tType             # Current time
     tprev::tType
+    tfinal::tType
     dt::tType            # Time step length used during time marching
     dtcache::tType       # Proposed time step length
     const dtchangeable::Bool
@@ -379,7 +380,7 @@ function SciMLBase.__init(
         alg,
         u, uprev, tmp,
         p,
-        t0, t0,
+        t0, t0, tf,
         dt, dtcache,
         dtchangeable,
         tstops_internal, _tstops,
@@ -487,6 +488,7 @@ function DiffEqBase.reinit!(
     integrator.uprev .= u0
     integrator.t = t0
     integrator.tprev = t0
+    integrator.tfinal = tf
     integrator.dt = config.values.dt
     integrator.dtcache = abs(config.values.dt)
     integrator.tstops, integrator.saveat = tstops_internal, saveat_internal
@@ -1342,7 +1344,7 @@ function SciMLBase.savevalues!(
     (; save_everystep, save_end) = integrator.save_opts
     (force_save || save_everystep || !isempty(integrator.saveat)) ||
         return saved, savedexactly
-    tf = integrator.sol.prob.tspan[2]
+    tf = integrator.tfinal
 
     # The heaps store raw times and carry the direction in their ordering, so the
     # comparison is scaled by tdir rather than the stored value.
