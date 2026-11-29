@@ -120,6 +120,12 @@ The machinery is DiffEqBase's own, so `DiscreteCallback`, `ContinuousCallback`,
 `VectorContinuousCallback`, `CallbackSet` and anything built on top of them (for
 instance DiffEqCallbacks.jl) all behave as they do elsewhere in SciML.
 
+Use `tstops` to land on scheduled event times. A callable `tstops(p, tspan)`
+receives the problem's parameter tuple and the current time span at `init` and
+`reinit!`. By default, `reinit!` rebuilds the queues from the original `tstops`,
+`d_discontinuities` and `saveat` inputs. Pass these keywords to `reinit!` to
+replace the schedules for the restarted run.
+
 !!! note "Callbacks run on the outer integrator only"
     A condition is evaluated once per **outer** step, after all the operators of
     that step have been applied, and never between two inner splits: for the reason

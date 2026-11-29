@@ -495,3 +495,75 @@ end
         @test sol(0.35) ≈ (sol.u[4] .+ sol.u[5]) ./ 2
     end
 end
+
+@testset "reinit! restores stop and save schedules" begin
+    drift = ODEFunction((du, u, p, t) -> (du[1] = 1.0; nothing))
+    idle = ODEFunction((du, u, p, t) -> (du[1] = 0.0; nothing))
+    split = GenericSplitFunction((drift, idle), ([1], [1]))
+
+    @testset "tspan = $tspan" for tspan in ((0.0, 1.0), (1.0, 0.0))
+        t0, tf = tspan
+        at(offset) = t0 + (tf - t0) * offset
+        stop, event, save = at(0.375), at(0.6875), at(0.875)
+        extra_stop, extra_save = at(0.1875), at(0.75)
+        prob = OperatorSplittingProblem(split, [0.0], tspan)
+        steps = Float64[]
+        cb = DiscreteCallback(
+            (u, t, i) -> (push!(steps, t); t == event),
+            i -> (i.u[1] += 2.0);
+            save_positions = (false, false)
+        )
+        init_split() = DiffEqBase.init(
+            prob, ltg(); dt = 0.25, tstops = [stop], d_discontinuities = [event],
+            saveat = [save], callback = cb
+        )
+        integrator, untouched = init_split(), init_split()
+        DiffEqBase.add_tstop!(integrator, extra_stop)
+        DiffEqBase.add_saveat!(integrator, extra_save)
+        sol = DiffEqBase.solve!(integrator)
+        @test extra_stop in steps
+        @test sol.t == [t0, extra_save, save, tf]
+
+        DiffEqBase.reinit!(integrator)
+        for current in (integrator, untouched)
+            empty!(steps)
+            sol = DiffEqBase.solve!(current)
+            @test sol.retcode == ReturnCode.Success
+            @test stop in steps
+            @test count(==(event), steps) == 1
+            @test extra_stop ∉ steps
+            @test sol.t == [t0, save, tf]
+            @test only.(sol.u) ≈ [0.0, save - t0 + 2.0, tf - t0 + 2.0]
+        end
+    end
+
+    @testset "callable stops are reevaluated for the new tspan" begin
+        prob = OperatorSplittingProblem(split, [0.0], (0.0, 1.0))
+        stops(p, tspan) = (tspan[1] + 0.375 * (tspan[2] - tspan[1]),)
+        integrator = DiffEqBase.init(prob, ltg(); dt = 0.25, tstops = stops)
+        @test SciMLBase.first_tstop(integrator) == 0.375
+        DiffEqBase.solve!(integrator)
+        DiffEqBase.reinit!(integrator; tf = 2)
+        @test SciMLBase.first_tstop(integrator) == 0.75
+        @test DiffEqBase.solve!(integrator).t[end] == 2.0
+    end
+
+    @testset "replacement schedules reach nested splitting nodes" begin
+        outer = GenericSplitFunction((idle, split), ([1], [1]))
+        prob = OperatorSplittingProblem(outer, [0.0], (0.0, 1.0))
+        alg = LieTrotterGodunov((Euler(), ltg()))
+        integrator = DiffEqBase.init(
+            prob, alg; dt = 0.25, tstops = (0.375,), d_discontinuities = (0.625,)
+        )
+        sub = integrator.child_subintegrators[2]
+        DiffEqBase.solve!(integrator)
+        DiffEqBase.reinit!(
+            integrator; tstops = (0.5,), d_discontinuities = (0.3125,), saveat = (0.75,)
+        )
+        @test SciMLBase.first_tstop(integrator) == SciMLBase.first_tstop(sub) == 0.3125
+        sol = DiffEqBase.solve!(integrator)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.t == [0.0, 0.75, 1.0]
+        @test only.(sol.u) ≈ sol.t
+    end
+end

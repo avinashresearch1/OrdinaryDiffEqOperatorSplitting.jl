@@ -164,6 +164,7 @@ mutable struct OperatorSplittingIntegrator{
         heapType,
         tstopsType,
         saveatType,
+        discontinuitiesType,
         callbackType,
         callbackCacheType,
         eventErrType,
@@ -191,6 +192,7 @@ mutable struct OperatorSplittingIntegrator{
     _tstops::tstopsType
     saveat::heapType
     _saveat::saveatType
+    _d_discontinuities::discontinuitiesType
     callback::callbackType
     # Scratch buffers a `VectorContinuousCallback` needs; `nothing` when there is none.
     const callback_cache::callbackCacheType
@@ -247,6 +249,13 @@ function SciMLBase.promote_tspan(u0, p, tspan, prob::OperatorSplittingProblem, k
 end
 _root_value(opt::TreeOption) = opt.value
 _root_value(v) = v
+
+SciMLBase.allows_late_binding_tstops(::AbstractOperatorSplittingAlgorithm) = true
+
+_resolve_tstops(tstops::Union{AbstractArray, Tuple}, p, tspan) = tstops
+_resolve_tstops(tstops::Number, p, tspan) = (tstops,)
+_resolve_tstops(::Nothing, p, tspan) = ()
+_resolve_tstops(tstops, p, tspan) = tstops(p, tspan)
 
 # ---------------------------------------------------------------------------
 # __init
@@ -309,12 +318,8 @@ function SciMLBase.__init(
 
     dtchangeable = isdtchangeable(alg)
 
-    if tstops isa AbstractArray || tstops isa Tuple || tstops isa Number
-        _tstops = nothing
-    else
-        _tstops = tstops
-        tstops = ()
-    end
+    _tstops = tstops
+    tstops = _resolve_tstops(tstops, p, prob.tspan)
 
     # Heaps store raw times and carry the integration direction in their ordering.
     # (OrdinaryDiffEqCore's initialize_tstops stores tdir-scaled times instead, which
@@ -377,8 +382,8 @@ function SciMLBase.__init(
         t0, t0,
         dt, dtcache,
         dtchangeable,
-        tstops_internal, tstops,
-        saveat_internal, saveat,
+        tstops_internal, _tstops,
+        saveat_internal, saveat, d_discontinuities,
         callback,
         callback_cache,
         0, 1, zero(eventErrType),   # event_last_time, vector_event_last_time, last_event_error
@@ -454,13 +459,21 @@ function DiffEqBase.reinit!(
         erase_sol = false,
         tstops = integrator._tstops,
         saveat = integrator._saveat,
+        d_discontinuities = integrator._d_discontinuities,
         reinit_callbacks = true,
         reinit_retcode = true
     )
+    tType = typeof(integrator.t)
+    t0, tf = convert(tType, t0), convert(tType, tf)
     # The heap ordering types and every node's tdir are fixed at init, so a reinit!
     # cannot flip the integration direction.
     (tf > t0) == (integrator.tdir > 0) ||
         error("reinit! cannot change the direction of integration. Build a new integrator instead.")
+
+    tstops = _resolve_tstops(tstops, integrator.p, (t0, tf))
+    tstops_internal, saveat_internal = tstops_and_saveat_heaps(
+        t0, tf, (tstops..., d_discontinuities...), saveat
+    )
 
     # Without a `dt` every node is restored to the step size it was configured with,
     # so a multi-rate setup survives a reinit!. Passing one is equivalent to passing
@@ -476,8 +489,7 @@ function DiffEqBase.reinit!(
     integrator.tprev = t0
     integrator.dt = config.values.dt
     integrator.dtcache = abs(config.values.dt)
-    integrator.tstops, integrator.saveat =
-        tstops_and_saveat_heaps(t0, tf, tstops, saveat)
+    integrator.tstops, integrator.saveat = tstops_internal, saveat_internal
     integrator.iter = 0
     integrator.success_iter = 0
     reinit_node_controller!(integrator)
@@ -500,7 +512,7 @@ function DiffEqBase.reinit!(
         integrator.child_subintegrators,
         config;
         t0, tf,
-        erase_sol, tstops, saveat,
+        erase_sol, tstops, d_discontinuities,
         reinit_callbacks, reinit_retcode
     )
     # A leaf's `reinit!` restores it to the `u0` slice captured when it was built, not
@@ -579,6 +591,8 @@ function _subreinit_child!(
         config::ConfigTree;
         t0,
         tf,
+        tstops,
+        d_discontinuities,
         kwargs...
     )
     sub.t = t0
@@ -589,6 +603,7 @@ function _subreinit_child!(
     sub.force_stepfail = false
     sub.last_step_failed = false
     sub.status = SplitSubIntegratorStatus(ReturnCode.Default)
+    sub.tstops, _ = tstops_and_saveat_heaps(t0, tf, (tstops..., d_discontinuities...), ())
     reinit_node_controller!(sub)
     # Recurse into this node's children
     _subreinit_tuple!(
@@ -596,7 +611,7 @@ function _subreinit_child!(
         u0,
         sub.child_subintegrators,
         config;
-        t0, tf, kwargs...
+        t0, tf, tstops, d_discontinuities, kwargs...
     )
     return nothing
 end
